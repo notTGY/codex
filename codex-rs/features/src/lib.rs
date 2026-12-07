@@ -624,6 +624,8 @@ pub enum Feature {
     ResponsesWebsockets,
     /// Legacy rollout flag for Responses API WebSocket transport v2 experiments.
     ResponsesWebsocketsV2,
+    /// Limit the root agent to subagent-management tools. Subagents keep the normal tool plan.
+    StrictOrchestrator,
 }
 
 impl Feature {
@@ -1822,6 +1824,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::MultiAgentV2,
         key: "multi_agent_v2",
         stage: Stage::Stable,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::StrictOrchestrator,
+        key: "strict_orchestrator",
+        stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
     FeatureSpec {

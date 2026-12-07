@@ -24,6 +24,7 @@ use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::WebSearchToolType;
+use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -2933,6 +2934,106 @@ async fn multi_agent_feature_selects_one_agent_tool_family() {
             .exposure(&ToolName::namespaced(MULTI_AGENT_V2_NAMESPACE, "spawn_agent").to_string()),
         ToolExposure::DirectModelOnly
     );
+}
+
+#[tokio::test]
+async fn strict_orchestrator_limits_root_tools_and_keeps_subagent_tools() {
+    let inputs = || ToolPlanInputs {
+        tool_runtimes: vec![mcp_runtime("docs", "docs", "lookup", ToolExposure::Direct)],
+        dynamic_tools: vec![dynamic_tool(
+            /*namespace*/ None,
+            "dynamic_echo",
+            /*defer_loading*/ false,
+        )],
+        ..ToolPlanInputs::default()
+    };
+    let configure = |turn: &mut TurnContext, source: SessionSource| {
+        set_features(
+            turn,
+            &[
+                Feature::StrictOrchestrator,
+                Feature::MultiAgentV2,
+                Feature::CodeMode,
+            ],
+        );
+        set_web_search_mode(turn, WebSearchMode::Live);
+        update_turn_settings_for_test(turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).multi_agent_version =
+                Some(MultiAgentVersion::V2);
+        });
+        turn.session_source = source;
+    };
+    let subagent = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: ThreadId::new(),
+        depth: 1,
+        agent_path: Some(AgentPath::try_from("/root/worker").expect("valid agent path")),
+        agent_nickname: None,
+        agent_role: None,
+    });
+    let mcp_tool_name = ToolName::namespaced("docs", "lookup").to_string();
+
+    let root = probe_with(|turn| configure(turn, SessionSource::Exec), inputs()).await;
+    assert_eq!(
+        root.visible_names,
+        vec![MULTI_AGENT_V2_NAMESPACE.to_string()]
+    );
+    assert_eq!(
+        root.namespace_function_names(MULTI_AGENT_V2_NAMESPACE),
+        [
+            "followup_task",
+            "interrupt_agent",
+            "list_agents",
+            "send_message",
+            "spawn_agent",
+            "wait_agent",
+        ]
+        .map(str::to_string)
+        .as_slice()
+    );
+    root.assert_visible_lacks(&[
+        "exec_command",
+        "write_stdin",
+        "view_image",
+        "web_search",
+        "docs",
+        "dynamic_echo",
+        codex_code_mode::PUBLIC_TOOL_NAME,
+        codex_code_mode::WAIT_TOOL_NAME,
+    ]);
+    root.assert_registered_lacks(&[
+        "exec_command",
+        "view_image",
+        "dynamic_echo",
+        &mcp_tool_name,
+        codex_code_mode::PUBLIC_TOOL_NAME,
+        codex_code_mode::WAIT_TOOL_NAME,
+    ]);
+    assert!(root.code_mode_tool_names.is_empty());
+    assert!(root.can_manage_children);
+    assert_eq!(
+        root.exposure(&ToolName::namespaced(MULTI_AGENT_V2_NAMESPACE, "spawn_agent").to_string()),
+        ToolExposure::DirectModelOnly
+    );
+
+    for source in [
+        subagent,
+        SessionSource::Internal(InternalSessionSource::Guardian),
+    ] {
+        let plan = probe_with(|turn| configure(turn, source), inputs()).await;
+        plan.assert_visible_contains(&[
+            "exec_command",
+            "write_stdin",
+            "view_image",
+            "web_search",
+            "docs",
+            "dynamic_echo",
+            codex_code_mode::PUBLIC_TOOL_NAME,
+            codex_code_mode::WAIT_TOOL_NAME,
+            MULTI_AGENT_V2_NAMESPACE,
+        ]);
+        plan.assert_registered_contains(&["exec_command", "dynamic_echo", &mcp_tool_name]);
+        assert!(plan.requires_code_mode_worker);
+    }
 }
 
 #[tokio::test]

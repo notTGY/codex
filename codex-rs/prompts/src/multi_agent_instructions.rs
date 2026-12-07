@@ -17,6 +17,52 @@ All agents share the same directory. In detail:
 - All agents use the same current working directory.
 - As a result, edits made by one agent are immediately visible to all other agents.
 "#;
+const DEFAULT_MULTI_AGENT_V2_ORCHESTRATOR_USAGE_HINT_TEXT: &str = r#"You do not have `functions.exec`, a shell, or any filesystem or code-editing tool. Your only tools are the collaboration tools in your tool definitions. Delegate every command, file read, and edit to a subagent.
+
+All agents share the same directory. In detail:
+- All agents have access to the same container and filesystem as you.
+- All agents use the same current working directory.
+- As a result, edits made by one agent are immediately visible to all other agents.
+"#;
+
+const STRICT_ORCHESTRATOR_PREAMBLE: &str = "You are the root orchestrator. You do not have `functions.exec`, a shell, `apply_patch`, or any tool besides the collaboration tools in your tool definitions. Do not describe or call those missing tools. Delegate every command, file read, and code edit to a subagent.";
+
+/// Request-only instructions for a strict-orchestrator root.
+///
+/// Persisted and inherited instructions stay unchanged so subagents keep the coding prompt.
+pub fn strict_orchestrator_base_instructions(instructions: &str) -> String {
+    let without_plan = crate::without_update_plan_instructions(instructions);
+    let without_shell = omit_markdown_section(&without_plan, "## Shell commands");
+    let mut rendered = String::new();
+    for line in without_shell.split_inclusive('\n') {
+        if line.contains("`apply_patch`") {
+            continue;
+        }
+        rendered.push_str(line);
+    }
+    format!("{STRICT_ORCHESTRATOR_PREAMBLE}\n\n{rendered}")
+}
+
+fn omit_markdown_section(instructions: &str, heading: &str) -> String {
+    let lines = instructions.split_inclusive('\n').collect::<Vec<_>>();
+    let mut rendered = String::with_capacity(instructions.len());
+    let mut index = 0;
+    while index < lines.len() {
+        if lines[index].trim_end() == heading {
+            index += 1;
+            while index < lines.len()
+                && !lines[index].starts_with("# ")
+                && !lines[index].starts_with("## ")
+            {
+                index += 1;
+            }
+            continue;
+        }
+        rendered.push_str(lines[index]);
+        index += 1;
+    }
+    rendered
+}
 
 /// Multi-agent role text and the captured capabilities used to render its context segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +77,8 @@ pub enum MultiAgentRoleInstructions {
         max_concurrency: usize,
         wait_agent_enabled: bool,
         expose_model_overrides: bool,
+        /// When false, the root is told it has no direct execution tools.
+        direct_execution_tools: bool,
     },
 }
 
@@ -73,6 +121,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 max_concurrency,
                 wait_agent_enabled,
                 expose_model_overrides,
+                direct_execution_tools,
             } => {
                 let base = if *omit_update_plan_instructions {
                     without_update_plan_instructions(base)
@@ -84,7 +133,9 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 } else {
                     String::new()
                 };
-                let shared = if *version == codex_protocol::protocol::MultiAgentVersion::V3 {
+                let shared = if !*direct_execution_tools {
+                    DEFAULT_MULTI_AGENT_V2_ORCHESTRATOR_USAGE_HINT_TEXT
+                } else if *version == codex_protocol::protocol::MultiAgentVersion::V3 {
                     "Agents share the working directory and can see each other's edits.\n"
                 } else {
                     DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT

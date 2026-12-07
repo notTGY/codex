@@ -2,6 +2,7 @@ use crate::agent::types::ResolvedMultiAgentV2UsageHints;
 use crate::config::MultiAgentV2Config;
 use crate::context::MultiAgentRoleInstructions;
 use crate::session::step_context::StepContext;
+use codex_features::Feature;
 use codex_prompts::ResolvedMessage;
 use codex_prompts::ResolvedModelMessages;
 use codex_prompts::ResolvedMultiAgentMessages;
@@ -22,11 +23,23 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         turn_context.multi_agent_version,
         Some(&step_context.settings.model_info),
     );
-    let snapshot = resolve_usage_hints(
+    let mut snapshot = resolve_usage_hints(
         &turn_context.config.multi_agent_v2,
         multi_agent_messages,
         !turn_context.config.update_plan_enabled && turn_context.config.model_catalog.is_none(),
     );
+    if turn_context
+        .config
+        .features
+        .enabled(Feature::StrictOrchestrator)
+        && !turn_context.session_source.is_non_root_agent()
+        && let Some(MultiAgentRoleInstructions::Composed {
+            direct_execution_tools,
+            ..
+        }) = &mut snapshot.root
+    {
+        *direct_execution_tools = false;
+    }
     match &turn_context.session_source {
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot.subagent,
         SessionSource::Cli
@@ -67,6 +80,7 @@ pub(crate) fn resolve_usage_hints(
             max_concurrency: config.max_concurrent_threads_per_session,
             wait_agent_enabled: config.wait_agent_enabled,
             expose_model_overrides: config.expose_spawn_agent_model_overrides,
+            direct_execution_tools: true,
         })
     };
 

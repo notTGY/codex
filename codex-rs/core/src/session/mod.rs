@@ -1828,21 +1828,29 @@ impl Session {
     /// Render the request copy without changing instructions persisted or inherited by forks.
     pub(crate) async fn get_prompt_base_instructions(&self) -> BaseInstructions {
         let config = self.get_config().await;
-        let instructions = self.get_base_instructions().await;
-        if !config.update_plan_enabled
-            && config.model_catalog.is_none()
-            && matches!(
-                instructions.provenance,
-                Some(BaseInstructionsProvenance::Model { .. })
-            )
-        {
-            BaseInstructions {
-                text: codex_prompts::without_update_plan_instructions(&instructions.text),
-                ..instructions
-            }
-        } else {
-            instructions
+        let mut instructions = self.get_base_instructions().await;
+        let session_source = self
+            .state
+            .lock()
+            .await
+            .session_configuration
+            .session_source
+            .clone();
+        let model_owned = matches!(
+            instructions.provenance,
+            Some(BaseInstructionsProvenance::Model { .. })
+        );
+        if model_owned && !config.update_plan_enabled && config.model_catalog.is_none() {
+            instructions.text = codex_prompts::without_update_plan_instructions(&instructions.text);
         }
+        if model_owned
+            && config.features.enabled(Feature::StrictOrchestrator)
+            && !session_source.is_non_root_agent()
+        {
+            instructions.text =
+                codex_prompts::strict_orchestrator_base_instructions(&instructions.text);
+        }
+        instructions
     }
 
     // Merges connector IDs into the session-level explicit connector selection.

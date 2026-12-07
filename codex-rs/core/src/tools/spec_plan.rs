@@ -391,6 +391,7 @@ pub(crate) fn finalize_tool_router(
     mut hosted_specs: Vec<ToolSpec>,
     tool_search_handler_cache: &ToolSearchHandlerCache,
 ) -> CodexResult<ToolRouter> {
+    restrict_root_to_subagent_management(turn_context, &mut registry, &mut hosted_specs);
     let model_messages = ResolvedModelMessages::from_model(model_info);
     model_messages
         .validate_description_prefix_budget()
@@ -777,6 +778,56 @@ fn model_allows_delegation(turn_context: &TurnContext, model_info: &ModelInfo) -
             .is_some_and(MultiAgentVersion::uses_v2_runtime)
 }
 
+fn strict_orchestrator_root(turn_context: &TurnContext) -> bool {
+    turn_context
+        .config
+        .features
+        .enabled(Feature::StrictOrchestrator)
+        && !turn_context.session_source.is_non_root_agent()
+}
+
+fn is_subagent_management_tool(name: &ToolName) -> bool {
+    matches!(
+        name.name.as_str(),
+        "spawn_agent"
+            | "send_input"
+            | "send_message"
+            | "followup_task"
+            | "wait_agent"
+            | "resume_agent"
+            | "close_agent"
+            | "interrupt_agent"
+            | "stop_agent"
+            | "list_agents"
+    )
+}
+
+/// Keep only native subagent-management tools on the root agent.
+///
+/// The flag stays enabled for spawned sessions, which keep the normal tool plan.
+fn restrict_root_to_subagent_management(
+    turn_context: &TurnContext,
+    registry: &mut ToolRegistry,
+    hosted_specs: &mut Vec<ToolSpec>,
+) {
+    if !strict_orchestrator_root(turn_context) {
+        return;
+    }
+
+    let removed = registry
+        .entries()
+        .filter(|tool| !is_subagent_management_tool(&tool.runtime.tool_name()))
+        .map(|tool| tool.runtime.tool_name())
+        .collect::<Vec<_>>();
+    for name in removed {
+        registry.remove(&name);
+    }
+    for tool in registry.entries_mut() {
+        tool.exposure = ToolExposure::DirectModelOnly;
+    }
+    hosted_specs.clear();
+}
+
 fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
     match turn_context.multi_agent_version {
         MultiAgentVersion::Disabled => false,
@@ -1013,6 +1064,10 @@ fn register_code_mode_executors(
     BTreeMap<String, ToolName>,
     Option<Arc<codex_code_mode::ExecDefinitions>>,
 ) {
+    // The root orchestrator calls subagent tools directly, without an exec wrapper.
+    if strict_orchestrator_root(turn_context) {
+        return (BTreeMap::new(), None);
+    }
     let tool_mode = effective_tool_mode(turn_context, model_info);
     if !matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly) {
         return (BTreeMap::new(), None);

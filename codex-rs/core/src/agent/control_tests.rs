@@ -3454,6 +3454,7 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
         max_concurrency: 2,
         wait_agent_enabled: false,
         expose_model_overrides: false,
+        direct_execution_tools: true,
     };
     let parent_task = InterAgentCommunication::new(
         AgentPath::root(),

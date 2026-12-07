@@ -143,7 +143,8 @@ pub(super) fn fields(path: &str) -> &'static str {
             shell_zsh_fork simplified_selection_hints skill_catalog_deltas skill_env_var_dependency_prompt
             skill_mcp_dependency_install skill_search skip_host_skill_discovery sleep_tool sqlite
             stable_environment_tools standalone_web_search statsig_gates steer step_model_switching
-            subagent_default_context_limits subagent_thread_environments suppress_model_change_announcements
+            strict_orchestrator subagent_default_context_limits subagent_thread_environments
+            suppress_model_change_announcements
             system_proxy_fallback telepathy terminal_resize_reflow terminal_visualization_instructions
             token_budget tool_call_mcp_elicitation tool_registry tool_search tool_search_always_defer_mcp_tools
             tool_suggest transcript_v2 tui_app_server tui_extensions_statusline tui_multi_backend tui_workspace
