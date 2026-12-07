@@ -162,7 +162,7 @@ impl TranscriptOverlay {
                     .status_line_with_navigation(
                         &format!(
                             "{} select",
-                            crate::key_hint::ctrl(KeyCode::Char(' ')).display_label()
+                            crate::keymap::START_TRANSCRIPT_SELECTION.display_label()
                         ),
                         self.motion,
                     )
@@ -334,7 +334,7 @@ impl TranscriptOverlay {
             && state == TranscriptHistoryState::Complete
         {
             if self.view.is_select_mode() {
-                self.view.complete_select_beginning(&self.cells);
+                self.view.finish_jump_to_beginning(&self.cells);
             } else {
                 self.view.jump_to_entry(&self.cells, /*index*/ 0);
             }

@@ -102,10 +102,7 @@ fn submit_prompt(app: &mut App, prompt: &str) {
 }
 
 fn drain_active_thread_events(app: &mut App) {
-    while let Some(event) = app
-        .active_thread_rx_mut()
-        .and_then(|receiver| receiver.try_recv().ok())
-    {
+    while let Some(event) = app.pop_active_thread_event() {
         app.handle_thread_event_now(event);
     }
 }
@@ -303,7 +300,7 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
             .find(|event| matches!(event, AppEvent::ContinueSafetyRecourse { .. }))
             .expect("rewrite selection");
         app.handle_event(&mut tui, &mut server, selection).await?;
-        let fork_id = app.active_thread_id.expect("forked thread");
+        let fork_id = app.active_thread_id().expect("forked thread");
         assert_eq!(server.thread_goal_get(fork_id).await?.goal, None);
         assert_eq!(server.thread_goal_get(source_id).await?.goal, Some(goal));
         assert_eq!(app.agents_overview.input_states[&source_id], draft);
@@ -779,7 +776,7 @@ stream_max_retries = 0
     } else {
         Box::pin(app.select_agent_thread(&mut tui, &mut app_server, thread_id)).await?;
     }
-    assert_eq!(app.active_thread_id, Some(thread_id));
+    assert_eq!(app.active_thread_id(), Some(thread_id));
 
     let interrupt = AppCommand::interrupt();
     assert!(
@@ -1204,7 +1201,7 @@ goals = true
     .await;
 
     assert_eq!(app.primary_thread_id, Some(primary_thread_id));
-    assert_eq!(app.active_thread_id, Some(source_thread_id));
+    assert_eq!(app.active_thread_id(), Some(source_thread_id));
     assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
     app.primary_thread_id = Some(source_thread_id);
     while app_event_rx.try_recv().is_ok() {}
@@ -1226,27 +1223,42 @@ goals = true
         );
         app.chat_widget
             .set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
-        app.chat_widget.set_daybreak_enabled(/*enabled*/ true);
-        Box::pin(app.retry_safety_buffered_turn(
-            &mut tui,
-            &mut app_server,
-            SafetyBufferedRetry {
-                thread_id: source_thread_id,
-                turn_id: active_turn_id.clone(),
-                model: FASTER_MODEL.to_string(),
-                turn: active_turn.clone(),
-                prompt: UserMessage::from(RETRY_PROMPT),
-            },
-        ))
-        .await;
-        assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
-        let source = app_server
-            .thread_read(source_thread_id, /*include_turns*/ true)
-            .await?;
-        assert_eq!(
-            source.turns.last().map(|turn| &turn.status),
-            Some(&TurnStatus::InProgress)
-        );
+        // Recheck at dispatch: the faster model may now require Daybreak even
+        // though it was a Standard option when the retry was offered.
+        let mut models = app.chat_widget.model_catalog().models().to_vec();
+        let mut required = models
+            .iter()
+            .find(|model| model.model == FASTER_MODEL)
+            .unwrap()
+            .clone();
+        required.model = "red-only".into();
+        required.available_access_programs.as_mut().unwrap().cyber =
+            vec![CyberAccessProgram::DaybreakRed];
+        models.push(required);
+        crate::chatwidget::tests::helpers::set_test_model_catalog(&mut app.chat_widget, models);
+        for (model, enabled) in [("red-only", false), (FASTER_MODEL, true)] {
+            app.chat_widget.set_daybreak_enabled(enabled);
+            Box::pin(app.retry_safety_buffered_turn(
+                &mut tui,
+                &mut app_server,
+                SafetyBufferedRetry {
+                    thread_id: source_thread_id,
+                    turn_id: active_turn_id.clone(),
+                    model: model.to_string(),
+                    turn: active_turn.clone(),
+                    prompt: UserMessage::from(RETRY_PROMPT),
+                },
+            ))
+            .await;
+            assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
+            let source = app_server
+                .thread_read(source_thread_id, /*include_turns*/ true)
+                .await?;
+            assert_eq!(
+                source.turns.last().map(|turn| &turn.status),
+                Some(&TurnStatus::InProgress)
+            );
+        }
         let error_cell = std::iter::from_fn(|| app_event_rx.try_recv().ok())
             .find_map(|event| match event {
                 AppEvent::InsertHistoryCell(cell) => Some(cell),
@@ -1332,7 +1344,7 @@ goals = true
     assert_eq!(app.voice_owner_thread_id(), Some(voice_owner));
 
     if scenario == SafetyRetryScenario::UnsupportedPermissions {
-        assert_eq!(app.active_thread_id, Some(source_thread_id));
+        assert_eq!(app.active_thread_id(), Some(source_thread_id));
         assert_eq!(app.primary_thread_id, Some(source_thread_id));
         assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
         assert!(

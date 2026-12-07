@@ -100,13 +100,6 @@ impl ChatWidget {
             config.http_client_factory(),
             codex_http_client::ClientRouteClass::Other,
         );
-        let configured_pet_load_generation = pets::start_configured_pet_load_if_needed(
-            &local_settings,
-            /*ambient_pet_missing*/ true,
-            frame_requester.clone(),
-            app_event_tx.clone(),
-            pet_http_client.clone(),
-        );
         let config_panel_tui = local_settings.tui.clone();
         let mut widget = Self {
             empty_state_animation: std::cell::RefCell::new(empty_state_animation),
@@ -248,12 +241,12 @@ impl ChatWidget {
             active_hook_cell: None,
             pet_http_client,
             ambient_pet: None,
-            configured_pet_load_generation,
+            configured_pet_load_generation: None,
             pet_picker_preview_state: crate::pets::PetPickerPreviewState::default(),
             pet_picker_preview_pet: None,
-            pet_picker_preview_request_id: 0,
+            pet_picker_preview_request_id: None,
             pet_picker_preview_image_visible: std::cell::Cell::new(/*value*/ false),
-            pet_selection_load_request_id: 0,
+            pet_selection_load_request_id: None,
             #[cfg(test)]
             pet_image_support_override: None,
             thread_id: None,
@@ -274,7 +267,8 @@ impl ChatWidget {
             interrupted_turn_notice_mode: InterruptedTurnNoticeMode::Default,
             input_queue: InputQueueState::default(),
             thread_stream_disconnected: false,
-            awaiting_cloud_turn: false,
+            pending_cloud_status: None,
+            intercepted_cloud_completion: None,
             safety_buffering_prompt: None,
             safety_buffering_source: UserMessageSource::Prompt,
             chat_keymap,
@@ -354,6 +348,7 @@ impl ChatWidget {
         widget.sync_worktrees_enabled();
         widget.sync_plugins_command_enabled();
         widget.sync_goal_command_enabled();
+        widget.sync_pets_enabled();
         widget
             .bottom_pane
             .set_voice_command_enabled(/*enabled*/ false);

@@ -98,6 +98,10 @@
 //! Slash-command dismissal is tracked separately. Pressing `Esc` while the command popup is active
 //! records the first-line `/name` token and keeps the popup closed while that token is unchanged.
 //! Editing the command token clears the dismissal and allows the popup to reopen.
+//! Changes to pet availability refresh an open command popup without selecting a different command.
+//! Tab completes a unique shutdown prefix with the usual trailing space, so the next Tab
+//! submits or queues the command. Enter on an unhighlighted partial match leaves the draft intact.
+//! When completion preserves draft text after a shutdown name, popup Enter keeps it editable.
 //! Slash argument completion revalidates the live token before Tab replaces it; restricted
 //! command dispatch dismisses completion immediately when it clears the draft.
 //!
@@ -171,7 +175,7 @@
 //! - Treats a leading `!` revealed only by paste expansion as literal model input, not shell input.
 //! - Prunes local attached images so only placeholders that survive expansion are sent.
 //! - Preserves remote image URLs as separate attachments even when text is empty.
-//! - Copies pasted image files into private temporary attachments before retaining their paths.
+//! - Stages pasted image files privately and retains the basename separately for display.
 //!
 //! When these paths clear the visible textarea after a successful submit or slash-command
 //! dispatch, they intentionally preserve the textarea kill buffer. That lets users `Ctrl+K` part
@@ -706,6 +710,7 @@ pub(crate) struct ChatComposer {
     model_speeds: crate::slash_command_settings::ModelSpeeds,
     mentions_v2_enabled: bool,
     goal_command_enabled: bool,
+    pets_command_enabled: bool,
     voice_command_enabled: bool,
     worktrees_enabled: bool,
     windows_degraded_sandbox_active: bool,
@@ -883,6 +888,7 @@ impl ChatComposer {
             model_speeds: HashMap::new(),
             mentions_v2_enabled: false,
             goal_command_enabled: false,
+            pets_command_enabled: false,
             voice_command_enabled: false,
             worktrees_enabled: false,
             windows_degraded_sandbox_active: false,
@@ -1956,15 +1962,23 @@ impl ChatComposer {
 
     /// Insert an attachment placeholder and track it for the next submission.
     pub fn attach_image(&mut self, path: PathBuf) {
-        self.attach_image_at(path, self.draft.textarea.edit_target());
+        self.attach_images([path]);
     }
 
-    fn attach_image_at(&mut self, path: PathBuf, target: super::textarea::EditTarget) {
+    pub(super) fn attach_images(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.attach_images_at(paths, self.draft.textarea.edit_target());
+    }
+
+    fn attach_images_at(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        target: super::textarea::EditTarget,
+    ) {
         self.dismiss_sparkle();
         let started_edit = self.begin_direct_edit();
         let elements_before = self.draft.textarea.element_payloads();
         self.attachments
-            .attach_image(&mut self.draft.textarea, path, target);
+            .attach_images(&mut self.draft.textarea, paths, target);
         self.reconcile_deleted_elements(elements_before);
         if started_edit {
             self.finish_edit();
@@ -9492,8 +9506,10 @@ mod tests {
             "image_placeholder_multiple",
             /*enhanced_keys_supported*/ false,
             |composer| {
-                composer.attach_image(PathBuf::from("/tmp/image1.png"));
-                composer.attach_image(PathBuf::from("/tmp/image2.png"));
+                composer.attach_images([
+                    PathBuf::from("/tmp/image1.png"),
+                    PathBuf::from("/tmp/image2.png"),
+                ]);
             },
         );
     }
@@ -9586,6 +9602,7 @@ mod tests {
                 "Ask Codex to do anything".to_string(),
                 /*disable_paste_burst*/ false,
             );
+            composer.set_pets_command_enabled(/*enabled*/ true);
             type_chars_humanlike(&mut composer, &input.chars().collect::<Vec<_>>());
 
             match &composer.popups.active {

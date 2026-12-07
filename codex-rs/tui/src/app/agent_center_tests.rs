@@ -510,6 +510,7 @@ async fn live_center_columns() {
         "Child",
         ThreadStatus::Idle,
     ));
+    app.bind_thread_view(Some(child));
     crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, child);
     app.agents_overview.pins_by_backend = [(
         crate::backend_id::BackendId::new(),
@@ -1633,8 +1634,7 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     crate::boxed_future!(app.handle_tui_event(&mut tui, &mut server, paste)).await?;
 
     app.render_chat_widget_frame(&mut tui, wide)?;
-    app.transcript_view
-        .scroll(&app.transcript_cells, /*rows*/ -10);
+    app.scroll_transcript(/*rows*/ -10);
     app.render_chat_widget_frame(&mut tui, wide)?;
     let before = buffer_text(tui.terminal.previous_buffer());
     let first = before.lines().next().unwrap().trim();

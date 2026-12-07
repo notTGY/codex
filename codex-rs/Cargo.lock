@@ -332,9 +332,9 @@ dependencies = [
 
 [[package]]
 name = "arboard"
-version = "3.6.1"
+version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0348a1c054491f4bfe6ab86a7b6ab1e44e45d899005de92f58b3df180b36ddaf"
+checksum = "aeb9553e62312c8756a5979254fc6d7da8bbeb5986a1e17037fab932f7037917"
 dependencies = [
  "clipboard-win",
  "image",
@@ -346,7 +346,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -2316,6 +2316,7 @@ dependencies = [
  "futures",
  "libc",
  "pretty_assertions",
+ "rayon-core",
  "semver",
  "serde",
  "serde_json",
@@ -2498,6 +2499,7 @@ dependencies = [
  "codex-utils-pty",
  "codex-windows-sandbox",
  "dotenvy",
+ "insta",
  "pathdiff",
  "pretty_assertions",
  "tempfile",
@@ -2982,12 +2984,12 @@ name = "codex-connectors"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "arc-swap",
  "codex-config",
  "codex-login",
  "codex-otel",
  "codex-plugin",
  "codex-protocol",
+ "futures",
  "indexmap 2.14.0",
  "pretty_assertions",
  "serde",
@@ -3156,6 +3158,7 @@ dependencies = [
  "rcgen",
  "regex-lite",
  "rmcp",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "serial_test",
@@ -3920,6 +3923,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "test-case",
  "tokio",
@@ -5255,6 +5259,7 @@ dependencies = [
  "codex-login",
  "codex-model-provider",
  "codex-otel",
+ "codex-runtime-agent-instance",
  "http 1.4.0",
  "oai-statsig-rust-client",
  "opentelemetry_sdk",
@@ -18919,9 +18924,9 @@ dependencies = [
 
 [[package]]
 name = "zstd-sys"
-version = "2.1.2+zstd.1.5.7"
+version = "2.2.0+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
  "pkg-config",

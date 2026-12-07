@@ -86,8 +86,10 @@ impl App {
         self.has_emitted_history_lines = false;
         self.deferred_history_lines.clear();
     }
+}
 
-    fn display_lines_for_history_insert(
+impl super::ThreadView {
+    pub(super) fn display_lines_for_history_insert(
         &mut self,
         cell: &dyn HistoryCell,
         width: u16,
@@ -102,7 +104,9 @@ impl App {
         }
         display
     }
+}
 
+impl App {
     pub(super) fn insert_history_cell_lines(
         &mut self,
         tui: &mut tui::Tui,
@@ -710,6 +714,10 @@ impl App {
         if lines.is_empty() || (!history_was_truncated && !self.scrollback_has_older_history) {
             return;
         }
+        self.prepend_transcript_hint(lines, width);
+    }
+
+    pub(super) fn prepend_transcript_hint(&self, lines: &mut Vec<HyperlinkLine>, width: u16) {
         let Some(binding) = crate::keymap::primary_binding(&self.keymap.app.open_transcript) else {
             return;
         };

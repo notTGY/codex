@@ -1,5 +1,5 @@
-//! Read and persist pasted images on the TUI host. A pending image owns its temporary
-//! file until the originating composer accepts it into the session's image registry.
+//! Read and persist pasted images on the TUI host. A pending paste owns its temporary
+//! files until the originating composer accepts them into the session's image registry.
 
 pub(crate) mod image_job;
 #[cfg(target_os = "macos")]
@@ -20,15 +20,19 @@ pub(crate) const MAX_PASTED_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Hold unsent copies for the TUI session, including drafts restored by path.
 #[derive(Debug, Default)]
-pub(crate) struct PastedImages(Mutex<HashMap<PathBuf, tempfile::TempPath>>);
+pub(crate) struct PastedImages(Mutex<HashMap<PathBuf, (tempfile::TempPath, std::ffi::OsString)>>);
 
 impl PastedImages {
     pub(crate) fn copy(
         &self,
         source: impl std::io::Read,
-        suffix: &str,
+        source_path: &Path,
     ) -> std::io::Result<PathBuf> {
-        Ok(self.register(Self::stage(source, suffix, Ok)?))
+        let suffix = source_path
+            .extension()
+            .map(|extension| format!(".{}", extension.to_string_lossy()))
+            .unwrap_or_default();
+        Ok(self.register(Self::stage(source, &suffix, Ok)?, source_path))
     }
 
     // Hand off the cleanup guard before the possibly long write. A cancelled job drops it immediately.
@@ -51,12 +55,22 @@ impl PastedImages {
         Ok(owned)
     }
 
-    pub(crate) fn register(&self, tmp: tempfile::TempPath) -> PathBuf {
+    pub(crate) fn register_clipboard(&self, files: Vec<tempfile::TempPath>) -> Vec<PathBuf> {
+        files
+            .into_iter()
+            .map(|file| self.register(file, Path::new("image.png")))
+            .collect()
+    }
+
+    fn register(&self, tmp: tempfile::TempPath, source_path: &Path) -> PathBuf {
         let path = tmp.to_path_buf();
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(path.clone(), tmp);
+            .insert(
+                path.clone(),
+                (tmp, source_path.file_name().unwrap_or_default().to_owned()),
+            );
         path
     }
 
@@ -74,7 +88,7 @@ impl PastedImages {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(path);
-        if let Some(copy) = copy
+        if let Some((copy, _)) = copy
             && let Err(mut err) = copy.keep()
         {
             err.path.disable_cleanup(/*disable_cleanup*/ true);
@@ -140,54 +154,76 @@ impl EncodedImageFormat {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct PastedImageInfo {
-    pub width: u32,
-    pub height: u32,
-    pub encoded_format: EncodedImageFormat, // Always PNG for now.
-}
-
-/// Read the first clipboard image and encode it as a PNG attachment.
+/// Recognize the first image before checking model support so text pastes still fall back.
 #[cfg(not(target_os = "android"))]
-pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
-    let _span = tracing::debug_span!("paste_image_as_png").entered();
-    tracing::debug!("attempting clipboard image read");
+pub(crate) fn read_clipboard_images(
+    keep_reading: impl Fn() -> bool + Copy,
+) -> Result<impl Iterator<Item = image::DynamicImage>, PasteImageError> {
+    let _span = tracing::debug_span!("read_clipboard_images").entered();
     let mut clipboard = arboard::Clipboard::new()
         .map_err(|e| PasteImageError::ClipboardUnavailable(e.to_string()))?;
-    let image = read_clipboard_image(&mut clipboard)?;
+    let files = clipboard.get().file_list().unwrap_or_default();
+    let files = files.into_iter().take_while(move |_| keep_reading());
+    clipboard_images(files, move || {
+        if !keep_reading() {
+            return Err(PasteImageError::TimedOut);
+        }
+        read_clipboard_bitmap(&mut clipboard)
+    })
+}
 
-    let span = tracing::debug_span!("encode_image", byte_length = tracing::field::Empty).entered();
-    let mut png = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut png, image::ImageFormat::Png)
-        .map_err(|e| PasteImageError::EncodeFailed(e.to_string()))?;
-    span.record("byte_length", png.get_ref().len());
-    let info = PastedImageInfo {
-        width: image.width(),
-        height: image.height(),
-        encoded_format: EncodedImageFormat::Png,
+/// Stage one PNG at a time. The caller owns each path before the write starts and
+/// must discard the whole batch on error.
+pub(crate) fn stage_images(
+    images: impl IntoIterator<Item = image::DynamicImage>,
+    mut own: impl FnMut(tempfile::TempPath) -> std::io::Result<()>,
+) -> Result<(), PasteImageError> {
+    let mut remaining = MAX_PASTED_IMAGE_BYTES;
+    for image in images {
+        let span = tracing::debug_span!(
+            "encode_image",
+            width = image.width(),
+            height = image.height(),
+            byte_length = tracing::field::Empty
+        )
+        .entered();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|e| PasteImageError::EncodeFailed(e.to_string()))?;
+        span.record("byte_length", png.get_ref().len());
+        remaining = remaining
+            .checked_sub(png.get_ref().len() as u64)
+            .ok_or_else(|| std::io::Error::other("pasted images exceed the 1 GiB input limit"))?;
+        PastedImages::stage(png.get_ref().as_slice(), ".png", &mut own)?;
+    }
+    Ok(())
+}
+
+/// A clipboard bitmap may be a preview of the copied files. Use it only if none decode.
+#[cfg(not(target_os = "android"))]
+fn clipboard_images(
+    files: impl IntoIterator<Item = PathBuf>,
+    bitmap: impl FnOnce() -> Result<image::DynamicImage, PasteImageError>,
+) -> Result<impl Iterator<Item = image::DynamicImage>, PasteImageError> {
+    let mut images = files.into_iter().filter_map(|path| {
+        if !path.is_file() {
+            return None;
+        }
+        let reader = image::ImageReader::open(path).ok()?;
+        crate::image_decode::decode_oriented(reader, image::Limits::default()).ok()
+    });
+    let first = match images.next() {
+        Some(image) => image,
+        None => bitmap()?,
     };
-    Ok((png.into_inner(), info))
+    Ok(std::iter::once(first).chain(images))
 }
 
 #[cfg(not(target_os = "android"))]
-fn read_clipboard_image(
+fn read_clipboard_bitmap(
     clipboard: &mut arboard::Clipboard,
 ) -> Result<image::DynamicImage, PasteImageError> {
-    // A copied file takes precedence over its clipboard preview.
-    let files = clipboard.get().file_list().unwrap_or_default();
-    if let Some(image) = files.into_iter().find_map(|path| {
-        let reader = image::ImageReader::open(path).ok()?;
-        crate::image_decode::decode_oriented(reader, image::Limits::default()).ok()
-    }) {
-        tracing::debug!(
-            "clipboard image opened from file: {}x{}",
-            image.width(),
-            image.height()
-        );
-        return Ok(image);
-    }
-
     #[cfg(target_os = "macos")]
     if let Some(image) = macos::clipboard_image() {
         return Ok(image);
@@ -227,7 +263,9 @@ fn read_clipboard_image(
 
 /// Android/Termux does not support arboard; return a clear error.
 #[cfg(target_os = "android")]
-pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
+pub(crate) fn read_clipboard_images(
+    _keep_reading: impl Fn() -> bool,
+) -> Result<std::iter::Empty<image::DynamicImage>, PasteImageError> {
     Err(PasteImageError::ClipboardUnavailable(
         "clipboard image paste is unsupported on Android".into(),
     ))
@@ -239,7 +277,7 @@ fn try_wsl_clipboard_fallback(
     error: PasteImageError,
     deadline: std::time::Instant,
     cancel: &tokio_util::sync::CancellationToken,
-) -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
+) -> Result<Vec<u8>, PasteImageError> {
     use PasteImageError::ClipboardUnavailable;
     use PasteImageError::NoImage;
 
@@ -318,15 +356,8 @@ exec "$exe" "$@"
         };
         let reader =
             image::ImageReader::with_format(std::io::Cursor::new(&output), image::ImageFormat::Png);
-        if let Ok((width, height)) = reader.into_dimensions() {
-            return Ok((
-                output,
-                PastedImageInfo {
-                    width,
-                    height,
-                    encoded_format: EncodedImageFormat::Png,
-                },
-            ));
+        if reader.into_dimensions().is_ok() {
+            return Ok(output);
         }
     }
     Err(error)
@@ -493,6 +524,10 @@ pub fn pasted_image_format(path: &Path) -> EncodedImageFormat {
         _ => EncodedImageFormat::Other,
     }
 }
+
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "clipboard_paste_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 mod pasted_search_query_tests {

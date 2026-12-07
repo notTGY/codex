@@ -40,12 +40,19 @@ impl App {
         &mut self,
         thread_id: ThreadId,
     ) -> Option<&mut ChatWidget> {
+        let widget = self.submission_widget(Some(thread_id));
+        (widget.thread_id() == Some(thread_id)).then_some(widget)
+    }
+
+    /// A background voice call submits its own commands without changing the selection.
+    pub(super) fn submission_widget(&mut self, voice_thread: Option<ThreadId>) -> &mut ChatWidget {
         if let Some(owner) = self.background_voice.as_deref_mut()
-            && owner.thread_id() == Some(thread_id)
+            && voice_thread.is_some()
+            && owner.thread_id() == voice_thread
         {
-            return Some(owner);
+            return owner;
         }
-        (self.chat_widget.thread_id() == Some(thread_id)).then_some(&mut self.chat_widget)
+        &mut self.thread_views.current_mut().chat_widget
     }
 
     pub(super) async fn control_voice(&mut self, control: VoiceControl) {
@@ -79,18 +86,19 @@ impl App {
     }
 
     pub(super) fn restore_voice_owner_after_replay(&mut self) {
+        let thread_view = self.thread_views.current_mut();
         if let Some(mut owner) = self
             .background_voice
-            .take_if(|owner| owner.thread_id() == self.chat_widget.thread_id())
+            .take_if(|owner| owner.thread_id() == thread_view.chat_widget.thread_id())
         {
-            self.chat_widget.resume_background_voice(&mut owner);
+            thread_view.chat_widget.resume_background_voice(&mut owner);
         }
         if let Some((_, message)) = self
             .threads
             .background_voice_error
-            .take_if(|(thread_id, _)| Some(*thread_id) == self.chat_widget.thread_id())
+            .take_if(|(thread_id, _)| Some(*thread_id) == thread_view.chat_widget.thread_id())
         {
-            self.chat_widget.add_error_message(message);
+            thread_view.chat_widget.add_error_message(message);
         }
     }
 

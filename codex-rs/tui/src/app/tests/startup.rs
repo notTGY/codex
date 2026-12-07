@@ -69,7 +69,7 @@ async fn windows_sandbox_setup_uses_observed_thread_host() {
         let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
         session.windows_sandbox_host =
             crate::windows_sandbox::host_from_environments(environments.as_deref());
-        app.chat_widget.handle_thread_session(session);
+        app.configure_test_session(session);
         assert!(app.chat_widget.windows_sandbox_elevated_setup_complete);
         assert_eq!(app.windows_sandbox_host(), expected);
         assert_eq!(
@@ -152,10 +152,11 @@ async fn windows_sandbox_setup_completion_requires_matching_pending_mode() -> Re
     let AppEvent::FetchPermissionProfiles { request_id, .. } = events.try_recv()? else {
         panic!("expected profile discovery");
     };
-    app.chat_widget.on_permission_profiles_loaded(
+    let thread_view = app.thread_views.current_mut();
+    thread_view.chat_widget.on_permission_profiles_loaded(
         request_id,
         Ok(crate::permission_discovery::PermissionDiscovery::local(
-            app.chat_widget.config_ref(),
+            thread_view.chat_widget.config_ref(),
         )),
     );
     while events.try_recv().is_ok() {}
@@ -341,7 +342,7 @@ fn startup_waiting_gate_holds_active_thread_events_until_primary_thread_configur
     assert_eq!(
         App::should_handle_active_thread_events(
             wait_for_initial_session,
-            /*has_active_thread_receiver*/ true
+            /*has_queued_events*/ true
         ),
         false
     );
@@ -362,7 +363,7 @@ fn startup_waiting_gate_holds_active_thread_events_until_primary_thread_configur
     assert_eq!(
         App::should_handle_active_thread_events(
             wait_for_initial_session,
-            /*has_active_thread_receiver*/ true
+            /*has_queued_events*/ true
         ),
         true
     );
@@ -380,10 +381,7 @@ fn startup_waiting_gate_not_applied_for_resume_or_fork_session_selection() {
         },
     ));
     assert_eq!(
-        App::should_handle_active_thread_events(
-            wait_for_resume,
-            /*has_active_thread_receiver*/ true
-        ),
+        App::should_handle_active_thread_events(wait_for_resume, /*has_queued_events*/ true),
         true
     );
     let wait_for_fork = App::should_wait_for_initial_session(&SessionSelection::Fork(
@@ -396,10 +394,7 @@ fn startup_waiting_gate_not_applied_for_resume_or_fork_session_selection() {
         },
     ));
     assert_eq!(
-        App::should_handle_active_thread_events(
-            wait_for_fork,
-            /*has_active_thread_receiver*/ true
-        ),
+        App::should_handle_active_thread_events(wait_for_fork, /*has_queued_events*/ true),
         true
     );
 }
@@ -437,10 +432,7 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
             .note_server_request(&request);
         app.enqueue_primary_thread_request(request).await?;
 
-        assert!(
-            app.active_thread_rx()
-                .is_some_and(|receiver| !receiver.is_empty())
-        );
+        assert!(app.has_queued_thread_events());
         assert!(
             app.has_queued_startup_protected_request(),
             "a queued protected startup request must be handled before terminal input"
@@ -457,9 +449,7 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
         }
 
         let event = app
-            .active_thread_rx_mut()
-            .expect("primary thread receiver should be active")
-            .try_recv()
+            .pop_active_thread_event()
             .expect("protected request should be queued on the active thread");
         app.handle_thread_event_now(event);
 
@@ -518,9 +508,7 @@ async fn queued_startup_requests_block_draft_restore_until_drained() -> Result<(
     assert!(app.chat_widget.composer_is_empty());
 
     let event = app
-        .active_thread_rx_mut()
-        .expect("primary thread receiver should be active")
-        .try_recv()
+        .pop_active_thread_event()
         .expect("protected request should be queued on the active thread");
     app.handle_thread_event_now(event);
 
@@ -562,9 +550,7 @@ async fn startup_draft_handoff_keeps_approval_shortcuts_in_recently_active_compo
         .note_server_request(&approval_request);
     app.enqueue_primary_thread_request(approval_request).await?;
     let approval_event = app
-        .active_thread_rx_mut()
-        .expect("primary thread receiver should be active")
-        .try_recv()
+        .pop_active_thread_event()
         .expect("approval should be queued on the active thread");
     app.handle_thread_event_now(approval_event);
 
@@ -627,9 +613,7 @@ async fn startup_draft_delayed_approval_becomes_protected_on_redraw() -> Result<
         .note_server_request(&approval_request);
     app.enqueue_primary_thread_request(approval_request).await?;
     let approval_event = app
-        .active_thread_rx_mut()
-        .expect("primary thread receiver should be active")
-        .try_recv()
+        .pop_active_thread_event()
         .expect("approval should be queued on the active thread");
     app.handle_thread_event_now(approval_event);
     assert!(app.chat_widget.has_active_view());
@@ -768,9 +752,7 @@ async fn later_thread_approval_preserves_input_after_startup_boundary_ends() -> 
         .note_server_request(&approval_request);
     app.enqueue_primary_thread_request(approval_request).await?;
     let approval_event = app
-        .active_thread_rx_mut()
-        .expect("primary thread receiver should be active")
-        .try_recv()
+        .pop_active_thread_event()
         .expect("approval should be queued on the active thread");
     assert!(!app.chat_widget.has_active_view());
 
@@ -884,7 +866,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
         .pending_app_server_requests
         .note_server_request(&request);
     app.enqueue_primary_thread_request(request).await?;
-    let event = app.active_thread_rx_mut().unwrap().try_recv()?;
+    let event = app.pop_active_thread_event().expect("queued event");
     app.handle_active_thread_event(&mut tui, &mut app_server, event)
         .await?;
     assert!(app.chat_widget.has_active_modal());
@@ -1151,9 +1133,7 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
         .note_server_request(&request);
     app.enqueue_primary_thread_request(request).await?;
     let event = app
-        .active_thread_rx_mut()
-        .expect("primary thread receiver should be active")
-        .try_recv()
+        .pop_active_thread_event()
         .expect("user input request should be queued on the active thread");
 
     assert!(!app.chat_widget.has_active_view());
@@ -1224,10 +1204,7 @@ async fn fresh_startup_thread_drains_buffered_approval_before_draft_handoff() ->
     .await?;
 
     assert!(matches!(control, AppRunControl::Continue));
-    assert!(
-        app.active_thread_rx()
-            .is_some_and(|receiver| !receiver.is_empty())
-    );
+    assert!(app.has_queued_thread_events());
     assert!(!app.chat_widget.has_active_view());
 
     if App::should_stop_waiting_for_initial_session(
@@ -1659,10 +1636,7 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
     .expect("startup thread should attach");
 
     assert!(app.pending_primary_events.is_empty());
-    assert!(
-        app.active_thread_rx_mut()
-            .is_some_and(|rx| rx.try_recv().is_err())
-    );
+    assert!(!app.has_queued_thread_events());
 }
 
 #[tokio::test]
@@ -1918,7 +1892,7 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
                     .contains_key(&stale_thread_id)
             );
             assert_eq!(app.threads.agent_navigation.get(&stale_thread_id), None);
-            assert_eq!(app.active_thread_id, Some(primary_thread_id));
+            assert_eq!(app.active_thread_id(), Some(primary_thread_id));
             let mut backends =
                 crate::app::backend_sessions::BackendSessions::from_initial(app_server, Vec::new());
             app.release_abandoned_startup(&mut backends).await;
@@ -1933,7 +1907,7 @@ async fn ignore_same_thread_resume_reports_noop_for_current_thread() {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
-    app.chat_widget.handle_thread_session(session.clone());
+    app.configure_test_session(session.clone());
     app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(THREAD_EVENT_CHANNEL_CAPACITY, session, Vec::new()),
@@ -1966,7 +1940,7 @@ async fn ignore_same_thread_resume_allows_reattaching_displayed_inactive_thread(
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
-    app.chat_widget.handle_thread_session(session);
+    app.configure_test_session(session);
 
     let ignored = app.ignore_same_thread_resume(&crate::resume_picker::SessionTarget {
         backend_id: crate::backend_id::BackendId::new(),
@@ -1985,7 +1959,7 @@ async fn ignore_same_thread_resume_allows_retrying_read_only_view() -> Result<()
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
-    app.chat_widget.handle_thread_session(session.clone());
+    app.configure_test_session(session.clone());
     let mut channel = ThreadEventChannel::new_with_session(
         THREAD_EVENT_CHANNEL_CAPACITY,
         session.clone(),
